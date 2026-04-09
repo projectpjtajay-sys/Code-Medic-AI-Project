@@ -1,0 +1,60 @@
+<div class="page-route">
+  <header class="page-head">
+    <h1>Settings</h1>
+    <p class="sub">
+      User preferences are stored on the server (<code>BE/data/user_preferences.json</code>) and mirrored in your
+      browser for the dashboard.
+    </p>
+  </header>
+
+  @if (loading) {
+    <p class="muted">Loading…</p>
+  } @else {
+    <section class="card">
+      <h2>Server configuration</h2>
+      <p class="hint">Read-only values from environment / <code>.env</code> (prefix <code>CODEMEDIC_</code>).</p>
+      @if (serverError) {
+        <p class="warn">{{ serverError }}</p>
+      }
+      @if (server) {
+        <dl class="kv">
+          <dt>Ollama base URL</dt>
+          <dd>{{ server.ollama_base_url }}</dd>
+          <dt>Primary model</dt>
+          <dd>{{ server.ollama_model }}</dd>
+          <dt>Fallback model</dt>
+          <dd>{{ server.ollama_fallback_model }}</dd>
+          <dt>LLM request timeout (sec)</dt>
+          <dd>{{ server.ollama_timeout_sec }}</dd>
+          <dt>GitHub max files / repo</dt>
+          <dd>{{ server.github_max_files }}</dd>
+          <dt>GitHub HTTP timeout (sec)</dt>
+          <dd>{{ server.github_request_timeout_sec }}</dd>
+        </dl>
+      }
+    </section>
+
+    <section class="card">
+      <h2>Your preferences</h2>
+      <label class="field">
+        <span>Default source selection</span>
+        <select class="control" [(ngModel)]="defaultLanguageHint">
+          <option value="auto">Auto-detect</option>
+          <option value="python">Python</option>
+          <option value="javascript">JavaScript</option>
+        </select>
+      </label>
+      <label class="check">
+        <input type="checkbox" [(ngModel)]="showToastOnComplete" />
+        Show toast when analysis completes
+      </label>
+      <label class="field">
+        <span>Default repository URL</span>
+        <input class="control" type="url" [(ngModel)]="defaultRepoUrl" />
+      </label>
+      <button type="button" class="btn primary" (click)="save()" [disabled]="saving">
+        {{ saving ? 'Saving…' : 'Save preferences' }}
+      </button>
+    </section>
+  }
+</div>

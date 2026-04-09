@@ -1,0 +1,94 @@
+<div class="page-route">
+  <header class="page-head">
+    <h1>System Status</h1>
+    <p class="sub">Live diagnostics for the CodeMedic AI backend and Ollama integration.</p>
+    <button type="button" class="btn" (click)="refresh()" [disabled]="loading">
+      @if (loading) {
+        <span class="spin"></span>
+      }
+      Refresh
+    </button>
+  </header>
+
+  @if (error && !status) {
+    <p class="warn">{{ error }}</p>
+  }
+
+  @if (status) {
+    <section class="card hero-status">
+      <div class="row">
+        <span class="label">Ollama</span>
+        <span class="pill" [class.ok]="status.ollama.reachable" [class.bad]="!status.ollama.reachable">
+          {{ status.ollama.reachable ? 'Reachable' : 'Not ready' }}
+        </span>
+      </div>
+      @if (status.ollama.error_hint) {
+        <p class="hint">{{ status.ollama.error_hint }}</p>
+      }
+    </section>
+
+    <section class="card">
+      <h2>Application</h2>
+      <dl class="kv">
+        <dt>Name</dt>
+        <dd>{{ status.app_name }}</dd>
+        <dt>Version</dt>
+        <dd>{{ status.app_version }}</dd>
+        <dt>Python</dt>
+        <dd>{{ status.python_version }}</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>Ollama</h2>
+      <dl class="kv">
+        <dt>Base URL</dt>
+        <dd>{{ status.ollama.configured_base_url }}</dd>
+        <dt>/api/tags HTTP OK</dt>
+        <dd>{{ status.ollama.tags_http_ok ? 'yes' : 'no' }}</dd>
+        <dt>Configured primary</dt>
+        <dd>{{ status.ollama.configured_primary_model }}</dd>
+        <dt>Configured fallback</dt>
+        <dd>{{ status.ollama.configured_fallback_model }}</dd>
+        <dt>Resolved primary tag</dt>
+        <dd>{{ status.ollama.resolved_primary_tag ?? '—' }}</dd>
+        <dt>Pipeline reachable</dt>
+        <dd>{{ status.ollama.reachable ? 'yes (model family installed)' : 'no' }}</dd>
+        <dt>Generate timeout</dt>
+        <dd>{{ status.llm_generate_timeout_sec }}s</dd>
+        <dt>Tags timeout</dt>
+        <dd>{{ status.ollama_tags_timeout_sec }}s</dd>
+      </dl>
+      @if (status.ollama.installed_models.length) {
+        <h3 class="subh">Installed models</h3>
+        <ul class="models">
+          @for (m of status.ollama.installed_models; track m) {
+            <li><code>{{ m }}</code></li>
+          }
+        </ul>
+      } @else {
+        <p class="hint">No models listed (Ollama may be stopped or unreachable).</p>
+      }
+    </section>
+
+    <section class="card">
+      <h2>GitHub integration</h2>
+      <dl class="kv">
+        <dt>Max files per repo</dt>
+        <dd>{{ status.github.max_files_per_repo }}</dd>
+        <dt>Request timeout</dt>
+        <dd>{{ status.github.request_timeout_sec }}s</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>Analysis history store</h2>
+      <dl class="kv">
+        <dt>Entries on disk</dt>
+        <dd>{{ status.history.entry_count }} / {{ status.history.max_entries }}</dd>
+        <dt>File</dt>
+        <dd>{{ status.history.storage_file }}</dd>
+      </dl>
+    </section>
+  }
+</div>

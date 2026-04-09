@@ -1,0 +1,82 @@
+<div class="page-route">
+  <header class="page-head">
+    <h1>Analysis History</h1>
+    <p class="sub">
+      Server-side log of code and repository analyses (stored under <code>BE/data/</code>). New runs are added
+      automatically when analysis succeeds.
+    </p>
+  </header>
+
+  <div class="toolbar">
+    <button type="button" class="btn ghost" (click)="load()" [disabled]="loading">
+      @if (loading) {
+        <span class="spin"></span>
+      }
+      Refresh
+    </button>
+    <button type="button" class="btn danger" (click)="clearAll()" [disabled]="!total || clearing || loading">
+      Clear all
+    </button>
+    <span class="meta">{{ total }} total entries</span>
+  </div>
+
+  @if (!loading && entries.length === 0) {
+    <div class="card empty-card">
+      <p>No history yet. Run <strong>Analyze</strong> or <strong>Analyze repository</strong> on the Dashboard.</p>
+    </div>
+  }
+
+  @if (entries.length) {
+    <ul class="hist-list">
+      @for (e of entries; track e.id) {
+        <li class="hist-row" [class.open]="expandedId === e.id">
+          <div class="hist-top">
+            <button type="button" class="hist-main" (click)="toggle(e.id)">
+              <span class="chev">{{ expandedId === e.id ? '▼' : '▶' }}</span>
+              <span class="kind">{{ e.kind }}</span>
+              <span class="title">{{ e.title }}</span>
+              <span class="when">{{ formatWhen(e.created_at) }}</span>
+              <span class="counts">
+                {{ e.bug_count }} issues
+                @if (e.critical_count) {
+                  <span class="crit">· {{ e.critical_count }} critical</span>
+                }
+              </span>
+            </button>
+            <button type="button" class="btn-icon" title="Delete" (click)="deleteOne(e.id, $event)">✕</button>
+          </div>
+          @if (expandedId === e.id) {
+            <div class="hist-detail">
+              @if (e.code_preview) {
+                <p class="preview"><strong>Preview:</strong> {{ e.code_preview }}</p>
+              }
+              @if (e.repo_owner && e.repo_name) {
+                <p>
+                  <strong>Repo:</strong> {{ e.repo_owner }}/{{ e.repo_name }}
+                  @if (e.file_count != null) {
+                    · {{ e.file_count }} files
+                  }
+                </p>
+              }
+              <p>
+                <strong>Language:</strong> {{ e.language ?? '—' }} · <strong>LLM used:</strong>
+                {{ e.llm_used ? 'yes' : 'no' }} · <strong>Ollama up:</strong>
+                {{ e.ollama_available ? 'yes' : 'no' }}
+                @if (e.ollama_model) {
+                  · <strong>Model:</strong> {{ e.ollama_model }}
+                }
+              </p>
+              @if (e.issue_summaries.length) {
+                <ul class="sum-list">
+                  @for (s of e.issue_summaries; track $index) {
+                    <li>{{ s }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          }
+        </li>
+      }
+    </ul>
+  }
+</div>
