@@ -11,8 +11,11 @@ import logging
 import time
 
 from app.agents import bug_detector_agent, code_analyzer_agent, explanation_agent, fix_generator_agent
-from app.schemas.analysis import AnalyzeCodeResponse, BugReport, CodeStructure
+from app.config import settings
+from app.schemas.analysis import AnalyzeCodeResponse, AnalyzeDiffResponse, BugReport, CodeStructure
 from app.services import llm_service
+from app.services.diff_scope import changed_line_numbers_in_head, filter_bugs_to_diff
+from app.services.postprocess_bugs import postprocess_bug_list
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +68,52 @@ def _model_family_installed(installed_names: set[str], configured: str) -> bool:
     return False
 
 
+def _code_line_count(code: str) -> int:
+    if not (code or "").strip():
+        return 0
+    return code.count("\n") + 1
+
+
+def effective_llm_for_code(code: str, ollama_available: bool) -> bool:
+    """
+    False when LLM is disabled by config, Ollama is down, or the payload is too large for LLM prompts.
+    """
+    if not settings.use_llm:
+        return False
+    if not ollama_available:
+        return False
+    n = _code_line_count(code)
+    if settings.llm_max_code_lines > 0 and n > settings.llm_max_code_lines:
+        logger.info(
+            "LLM disabled for this input: %s lines (limit %s).",
+            n,
+            settings.llm_max_code_lines,
+        )
+        return False
+    if settings.llm_max_code_chars > 0 and len(code) > settings.llm_max_code_chars:
+        logger.info(
+            "LLM disabled for this input: %s chars (limit %s).",
+            len(code),
+            settings.llm_max_code_chars,
+        )
+        return False
+    return True
+
+
+def _use_llm_fix_explain(effective_llm: bool, bugs: list[BugReport], bug_llm: bool) -> bool:
+    """
+    When rules already found bugs and we skipped the LLM bug pass, do not call fix/explain LLM either
+    (deterministic fix + template explanation — much faster).
+    """
+    fast_rule_only = (
+        effective_llm
+        and settings.skip_llm_when_rules_find_bugs
+        and len(bugs) > 0
+        and not bug_llm
+    )
+    return bool(effective_llm and len(bugs) > 0 and not fast_rule_only)
+
+
 def ollama_reachable() -> bool:
     """
     True if Ollama responds to /api/tags and a configured model family is present.
@@ -86,20 +135,29 @@ def ollama_reachable() -> bool:
     )
 
 
-def run_analysis(code: str, language_hint: str | None) -> AnalyzeCodeResponse:
+def run_analysis(
+    code: str,
+    language_hint: str | None,
+    *,
+    min_severity: str | None = None,
+) -> AnalyzeCodeResponse:
     llm_service.reset_llm_session()
     ollama_available = ollama_reachable()
-    use_llm = ollama_available
-    if not use_llm:
+    effective_llm = effective_llm_for_code(code, ollama_available)
+    if not effective_llm and ollama_available:
+        logger.info("LLM skipped for this request (config, size cap, or rules-fast path will apply).")
+    elif not ollama_available:
         logger.info("Ollama unavailable — using rule-based fallback.")
 
     structure: CodeStructure = code_analyzer_agent.analyze_code(code, language_hint)
 
-    bugs, bug_llm, bug_model = bug_detector_agent.detect_bugs(code, structure, use_llm=use_llm)
+    bugs, bug_llm, bug_model = bug_detector_agent.detect_bugs(code, structure, use_llm=effective_llm)
+    bugs = postprocess_bug_list(code, bugs, min_severity)
 
-    fixed, fix_llm, fix_model = fix_generator_agent.generate_fix(code, structure, bugs, use_llm=use_llm)
+    use_fe = _use_llm_fix_explain(effective_llm, bugs, bug_llm)
+    fixed, fix_llm, fix_model = fix_generator_agent.generate_fix(code, structure, bugs, use_llm=use_fe)
 
-    explanation, expl_llm, expl_model = explanation_agent.explain(code, fixed, bugs, use_llm=use_llm)
+    explanation, expl_llm, expl_model = explanation_agent.explain(code, fixed, bugs, use_llm=use_fe)
 
     llm_used = bool(bug_llm or fix_llm or expl_llm)
     ollama_model = fix_model or expl_model or bug_model
@@ -117,17 +175,95 @@ def run_analysis(code: str, language_hint: str | None) -> AnalyzeCodeResponse:
 
 
 def run_analysis_for_file(
-    code: str, path: str, *, use_llm: bool
+    code: str,
+    path: str,
+    *,
+    ollama_available: bool,
+    min_severity: str | None = None,
 ) -> tuple[CodeStructure, list[BugReport], str, str, str, bool]:
-    """GitHub path hints language from extension. Pass use_llm from a single ollama_reachable() in the router."""
-    hint = None
-    if path.endswith(".py"):
+    """
+    One repository file. Resets LLM session per call so parallel GitHub workers stay isolated.
+    """
+    llm_service.reset_llm_session()
+    effective_llm = effective_llm_for_code(code, ollama_available)
+    pl = path.lower()
+    hint: str | None = None
+    if pl.endswith(".py"):
         hint = "python"
-    elif path.endswith((".js", ".mjs", ".cjs")):
+    elif pl.endswith((".js", ".mjs", ".cjs")):
         hint = "javascript"
+    elif pl.endswith(".java"):
+        hint = "java"
+    elif pl.endswith(".c"):
+        hint = "c"
+    elif pl.endswith(".c"):
+        hint = "c"
+    elif pl.endswith((".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h")):
+        hint = "cpp"
+    elif pl.endswith((".html", ".htm")):
+        hint = "html"
+    elif pl.endswith((".tsx", ".jsx")):
+        hint = "react"
+    elif pl.endswith(".ts"):
+        hint = "angular" if ".component." in pl or pl.endswith(".module.ts") else "react"
     structure = code_analyzer_agent.analyze_code(code, hint)
-    bugs, bug_llm, _ = bug_detector_agent.detect_bugs(code, structure, use_llm=use_llm)
-    fixed, fix_llm, _ = fix_generator_agent.generate_fix(code, structure, bugs, use_llm=use_llm)
-    explanation, expl_llm, _ = explanation_agent.explain(code, fixed, bugs, use_llm=use_llm)
+    bugs, bug_llm, _ = bug_detector_agent.detect_bugs(code, structure, use_llm=effective_llm)
+    bugs = postprocess_bug_list(code, bugs, min_severity)
+    use_fe = _use_llm_fix_explain(effective_llm, bugs, bug_llm)
+    fixed, fix_llm, _ = fix_generator_agent.generate_fix(code, structure, bugs, use_llm=use_fe)
+    explanation, expl_llm, _ = explanation_agent.explain(code, fixed, bugs, use_llm=use_fe)
     llm_used = bool(bug_llm or fix_llm or expl_llm)
     return structure, bugs, code, fixed, explanation, llm_used
+
+
+def run_diff_analysis(
+    base_code: str,
+    head_code: str,
+    language_hint: str | None,
+    *,
+    min_severity: str | None = None,
+) -> AnalyzeDiffResponse:
+    """
+    Run full detection on head, then keep only findings on lines touched vs base.
+    Fix/explain run on the scoped bug list.
+    """
+    llm_service.reset_llm_session()
+    ollama_available = ollama_reachable()
+    effective_llm = effective_llm_for_code(head_code, ollama_available)
+    if not effective_llm and ollama_available:
+        logger.info("LLM skipped for diff request (config or size cap).")
+    elif not ollama_available:
+        logger.info("Ollama unavailable — using rule-based fallback.")
+
+    changed = changed_line_numbers_in_head(base_code, head_code)
+    structure = code_analyzer_agent.analyze_code(head_code, language_hint)
+
+    bugs_raw, bug_llm, bug_model = bug_detector_agent.detect_bugs(head_code, structure, use_llm=effective_llm)
+    bugs_full = postprocess_bug_list(head_code, bugs_raw, min_severity)
+    before_ct = len(bugs_full)
+    bugs = filter_bugs_to_diff(bugs_full, changed)
+
+    use_fe = _use_llm_fix_explain(effective_llm, bugs_full, bug_llm) and len(bugs) > 0
+
+    fixed, fix_llm, fix_model = fix_generator_agent.generate_fix(
+        head_code, structure, bugs, use_llm=use_fe
+    )
+    explanation, expl_llm, expl_model = explanation_agent.explain(
+        head_code, fixed, bugs, use_llm=use_fe
+    )
+
+    llm_used = bool(bug_llm or fix_llm or expl_llm)
+    ollama_model = fix_model or expl_model or bug_model
+
+    return AnalyzeDiffResponse(
+        structure=structure,
+        bugs=bugs,
+        bugs_before_diff_filter=before_ct,
+        changed_lines_in_head=len(changed),
+        original_code=head_code,
+        fixed_code=fixed,
+        explanation=explanation,
+        llm_used=llm_used,
+        ollama_model=ollama_model,
+        ollama_available=ollama_available,
+    )

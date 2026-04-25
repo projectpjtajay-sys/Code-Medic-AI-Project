@@ -1,15 +1,20 @@
 import { CommonModule } from '@angular/common';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { Component, OnDestroy, OnInit } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { EMPTY, throwError } from 'rxjs';
 import { catchError, finalize, timeout } from 'rxjs/operators';
 
 import type {
   AnalyzeCodeResponse,
+  AnalyzeDiffResponse,
   AnalyzeGitHubResponse,
   BugReport,
+  GitHubAsyncJobResponse,
   GitHubFileResult,
+  JobStatusResponse,
+  LanguageHintOption,
+  SeverityFloor,
   UserPreferencesDto,
 } from '../models/analysis.models';
 import { PreferencesService } from '../services/preferences.service';
@@ -22,6 +27,11 @@ import { ToastService } from '../services/toast.service';
   styleUrl: './dashboard.component.css',
 })
 export class DashboardComponent implements OnInit, OnDestroy {
+  @ViewChild('inputGutterEl') private inputGutterEl?: ElementRef<HTMLDivElement>;
+  @ViewChild('codeTextareaEl') private codeTextareaEl?: ElementRef<HTMLTextAreaElement>;
+
+  private inputScrollSync = false;
+
   title = 'CodeMedic AI';
 
   sampleCode =
@@ -35,8 +45,21 @@ export class DashboardComponent implements OnInit, OnDestroy {
     '    print(divide(10, 0))\n';
 
   codeInput = this.sampleCode;
-  languageHint: 'auto' | 'python' | 'javascript' = 'auto';
+  languageHint: LanguageHintOption = 'auto';
   repoUrl = 'https://github.com/psf/requests';
+  githubBranch = '';
+  githubPathPrefix = '';
+  // Comma-separated fnmatch patterns (e.g. *.py, src/lib/*.ts).
+  githubGlobsStr = '';
+  githubMinSeverity: '' | SeverityFloor = '';
+  githubAsync = false;
+
+  codeMinSeverity: '' | SeverityFloor = '';
+
+  diffBase = '';
+  diffHead = '';
+  diffResult: AnalyzeDiffResponse | null = null;
+  loadingDiff = false;
 
   loadingCode = false;
   loadingGithub = false;
@@ -47,6 +70,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
   expandedPaths = new Set<string>();
 
   private userPrefs: UserPreferencesDto | null = null;
+  private githubPollTimer: ReturnType<typeof setInterval> | null = null;
 
   private static readonly OLLAMA_HINT_KEY = 'codemedic_ollama_unavailable_hint_shown';
 
@@ -72,7 +96,16 @@ export class DashboardComponent implements OnInit, OnDestroy {
     });
   }
 
-  ngOnDestroy(): void {}
+  ngOnDestroy(): void {
+    this.stopGithubPoll();
+  }
+
+  private stopGithubPoll(): void {
+    if (this.githubPollTimer != null) {
+      clearInterval(this.githubPollTimer);
+      this.githubPollTimer = null;
+    }
+  }
 
   private maybeShowOllamaUnavailableHint(available: boolean | undefined): void {
     if (available !== false) return;
@@ -102,6 +135,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
     const body = {
       code: this.codeInput,
       language: this.languageHint === 'auto' ? null : this.languageHint,
+      min_severity: this.codeMinSeverity || null,
     };
     this.http
       .post<AnalyzeCodeResponse>('/analyze/code', body)
@@ -136,12 +170,43 @@ export class DashboardComponent implements OnInit, OnDestroy {
       });
   }
 
+  private githubRequestBody(): Record<string, unknown> {
+    const globs = this.githubGlobsStr
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      repo_url: this.repoUrl.trim(),
+      branch: this.githubBranch.trim() || null,
+      path_prefix: this.githubPathPrefix.trim() || null,
+      include_globs: globs.length ? globs : null,
+      min_severity: this.githubMinSeverity || null,
+    };
+  }
+
   analyzeGithub(): void {
-    this.loadingGithub = true;
     this.githubResult = null;
     this.expandedPaths.clear();
+    this.stopGithubPoll();
+
+    if (this.githubAsync) {
+      this.loadingGithub = true;
+      this.http.post<GitHubAsyncJobResponse>('/analyze/github/async', this.githubRequestBody()).subscribe({
+        next: (j) => {
+          this.toast.show('Background job started — polling for results…');
+          this.pollGithubJob(j.job_id);
+        },
+        error: (e) => {
+          this.loadingGithub = false;
+          this.apiError(e, 'GitHub async job failed to start');
+        },
+      });
+      return;
+    }
+
+    this.loadingGithub = true;
     this.http
-      .post<AnalyzeGitHubResponse>('/analyze/github', { repo_url: this.repoUrl.trim() })
+      .post<AnalyzeGitHubResponse>('/analyze/github', this.githubRequestBody())
       .pipe(
         timeout(600000),
         catchError((err: unknown) => {
@@ -150,7 +215,9 @@ export class DashboardComponent implements OnInit, OnDestroy {
               ? String((err as { name: string }).name)
               : '';
           if (name === 'TimeoutError') {
-            this.toast.show('GitHub analysis timed out (10 min). Try a smaller repo or disable Ollama.');
+            this.toast.show(
+              'GitHub analysis timed out (10 min). Try async mode, a path prefix, or disable Ollama.'
+            );
             return EMPTY;
           }
           return throwError(() => err);
@@ -161,17 +228,119 @@ export class DashboardComponent implements OnInit, OnDestroy {
       )
       .subscribe({
         next: (res) => {
-          this.githubResult = res;
-          this.maybeShowOllamaUnavailableHint(res.ollama_available);
-          if (res.errors?.length) {
-            this.toast.show(res.errors.join(' '));
-          }
-          if (res.files?.length && this.userPrefs?.show_toast_on_analysis_complete !== false) {
-            this.toast.show('Repository analysis complete. Summary saved to Analysis History.');
-          }
+          this.onGithubResult(res);
         },
         error: (e) => this.apiError(e, 'GitHub analysis failed'),
       });
+  }
+
+  private pollGithubJob(jobId: string): void {
+    const tick = (): void => {
+      this.http.get<JobStatusResponse>(`/jobs/${encodeURIComponent(jobId)}`).subscribe({
+        next: (st) => {
+          if (st.status === 'completed' && st.result) {
+            this.stopGithubPoll();
+            this.loadingGithub = false;
+            this.onGithubResult(st.result);
+            this.toast.show('Repository analysis complete (async).');
+          } else if (st.status === 'failed') {
+            this.stopGithubPoll();
+            this.loadingGithub = false;
+            this.toast.show(st.error || 'GitHub job failed');
+          }
+        },
+        error: (e) => {
+          this.stopGithubPoll();
+          this.loadingGithub = false;
+          this.apiError(e, 'Job poll failed');
+        },
+      });
+    };
+    tick();
+    this.githubPollTimer = setInterval(tick, 1600);
+  }
+
+  private onGithubResult(res: AnalyzeGitHubResponse): void {
+    this.githubResult = res;
+    this.maybeShowOllamaUnavailableHint(res.ollama_available);
+    if (res.errors?.length) {
+      this.toast.show(res.errors.join(' '));
+    }
+    if (res.files?.length && this.userPrefs?.show_toast_on_analysis_complete !== false) {
+      this.toast.show('Repository analysis complete. Summary saved to Analysis History.');
+    }
+  }
+
+  analyzeDiff(): void {
+    const head = (this.diffHead || '').trim();
+    if (!head) {
+      this.toast.show('Paste the new version (head) code first.');
+      return;
+    }
+    this.loadingDiff = true;
+    this.diffResult = null;
+    this.http
+      .post<AnalyzeDiffResponse>('/analyze/diff', {
+        base_code: this.diffBase,
+        head_code: head,
+        language: this.languageHint === 'auto' ? null : this.languageHint,
+        min_severity: this.codeMinSeverity || null,
+      })
+      .pipe(
+        timeout(180000),
+        finalize(() => {
+          this.loadingDiff = false;
+        })
+      )
+      .subscribe({
+        next: (r) => {
+          this.diffResult = r;
+          this.maybeShowOllamaUnavailableHint(r.ollama_available);
+          this.toast.show(
+            `Diff analysis: ${r.bugs.length} issue(s) on changed lines (${r.bugs_before_diff_filter} before filter).`
+          );
+        },
+        error: (e) => this.apiError(e, 'Diff analysis failed'),
+      });
+  }
+
+  downloadSarifCode(): void {
+    if (!this.codeResult) return;
+    this.http
+      .post<Record<string, unknown>>('/export/sarif', {
+        source: 'code',
+        code_payload: this.codeResult,
+        artifact_uri: 'snippet',
+      })
+      .subscribe({
+        next: (doc) => this._downloadJson(doc, 'codemedic-snippet.sarif.json'),
+        error: (e) => this.apiError(e, 'SARIF export failed'),
+      });
+  }
+
+  downloadSarifGithub(): void {
+    if (!this.githubResult) return;
+    this.http
+      .post<Record<string, unknown>>('/export/sarif', {
+        source: 'github',
+        github_payload: this.githubResult,
+      })
+      .subscribe({
+        next: (doc) =>
+          this._downloadJson(doc, `codemedic-${this.githubResult!.owner}-${this.githubResult!.repo}.sarif.json`),
+        error: (e) => this.apiError(e, 'SARIF export failed'),
+      });
+  }
+
+  private _downloadJson(doc: Record<string, unknown>, filename: string): void {
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    this.toast.show(`Downloaded ${filename}`);
   }
 
   toggleFile(path: string): void {
@@ -184,7 +353,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
     return this.expandedPaths.has(path);
   }
 
-  /** True when GitHub analysis left the file unchanged (typical for clean files like `psf/requests` modules). */
+  /** True when GitHub analysis left the file unchanged (typical for clean library files). */
   githubUnchanged(f: GitHubFileResult): boolean {
     return (f.original_code ?? '').trim() === (f.fixed_code ?? '').trim();
   }
@@ -231,12 +400,19 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   get sourceHint(): string {
     if (this.languageHint === 'auto') {
-      return 'Auto-detect (Python/GitHub).';
+      return 'Auto-detect (Python, JS/TS, Java, C/C++, HTML, React, Angular).';
     }
-    if (this.languageHint === 'python') {
-      return 'Source: Python.';
-    }
-    return 'Source: JavaScript.';
+    const labels: Record<Exclude<LanguageHintOption, 'auto'>, string> = {
+      python: 'Python',
+      javascript: 'JavaScript',
+      java: 'Java',
+      c: 'C',
+      cpp: 'C++',
+      html: 'HTML',
+      react: 'React (TS/JS)',
+      angular: 'Angular',
+    };
+    return `Source: ${labels[this.languageHint]}.`;
   }
 
   get engineActiveLabel(): string {
@@ -290,7 +466,48 @@ export class DashboardComponent implements OnInit, OnDestroy {
   formatIssueLine(b: BugReport): string {
     const sev = (b.severity || 'info').toUpperCase();
     const line = b.line != null ? ` (Line ${b.line})` : '';
-    return `[${sev}] ${b.description}${line}`;
+    const rid = b.rule_id ? ` [${b.rule_id}]` : '';
+    return `[${sev}]${rid} ${b.description}${line}`;
+  }
+
+  diffLinesWithChangeFlag(which: 'original' | 'fixed'): { n: number; text: string; changed: boolean }[] {
+    if (!this.diffResult) {
+      return [];
+    }
+    const orig = this.diffResult.original_code.split('\n');
+    const fix = this.diffResult.fixed_code.split('\n');
+    const max = Math.max(orig.length, fix.length);
+    const out: { n: number; text: string; changed: boolean }[] = [];
+    for (let i = 0; i < max; i++) {
+      const o = orig[i] ?? '';
+      const f = fix[i] ?? '';
+      const changed = o !== f;
+      out.push(which === 'original' ? { n: i + 1, text: o, changed } : { n: i + 1, text: f, changed });
+    }
+    return out;
+  }
+
+  get diffExplanationSegments(): string[] {
+    const t = this.diffResult?.explanation?.trim();
+    if (!t) return [];
+    return t
+      .split(/\n+/)
+      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean);
+  }
+
+  get diffSeverityCounts(): { critical: number; warning: number; info: number } {
+    const bugs = this.diffResult?.bugs ?? [];
+    let critical = 0;
+    let warning = 0;
+    let info = 0;
+    for (const b of bugs) {
+      const s = (b.severity || '').toLowerCase();
+      if (s.includes('critical') || s.includes('error') || s.includes('high')) critical++;
+      else if (s.includes('warn') || s.includes('medium')) warning++;
+      else info++;
+    }
+    return { critical, warning, info };
   }
 
   codeLinesWithChangeFlag(which: 'original' | 'fixed'): { n: number; text: string; changed: boolean }[] {
@@ -317,6 +534,24 @@ export class DashboardComponent implements OnInit, OnDestroy {
   inputLineNumbers(): number[] {
     const n = (this.codeInput || '').split('\n').length;
     return Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1);
+  }
+
+  /** Keep line gutter scroll position in sync with the textarea (fixed-height editor). */
+  onInputEditorScroll(source: 'gutter' | 'textarea'): void {
+    const g = this.inputGutterEl?.nativeElement;
+    const t = this.codeTextareaEl?.nativeElement;
+    if (!g || !t || this.inputScrollSync) {
+      return;
+    }
+    this.inputScrollSync = true;
+    if (source === 'gutter') {
+      t.scrollTop = g.scrollTop;
+    } else {
+      g.scrollTop = t.scrollTop;
+    }
+    requestAnimationFrame(() => {
+      this.inputScrollSync = false;
+    });
   }
 
   async copyFixedCode(): Promise<void> {

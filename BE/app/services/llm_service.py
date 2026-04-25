@@ -8,6 +8,7 @@ to rule-based agents (see bug_detector_agent, etc.).
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Any
 
@@ -17,8 +18,19 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# After one read-timeout, skip further Ollama calls for this HTTP request (bug → fix → explain).
-_skip_remaining_llm_calls: bool = False
+_tls = threading.local()
+
+
+def _skip_remaining_get() -> bool:
+    return bool(getattr(_tls, "skip_remaining_llm_calls", False))
+
+
+def _skip_remaining_set(val: bool) -> None:
+    _tls.skip_remaining_llm_calls = val
+
+
+# After one read-timeout, skip further Ollama calls for this logical analysis (bug → fix → explain).
+# Thread-local so parallel GitHub file workers do not clobber each other.
 
 # Cache tag list so we do not hit /api/tags on every agent call; TTL keeps renames in sync.
 _tag_cache_names: list[str] | None = None
@@ -101,8 +113,7 @@ def reset_llm_session() -> None:
 
 
 def _call_ollama(model: str, prompt: str) -> str | None:
-    global _skip_remaining_llm_calls
-    if _skip_remaining_llm_calls:
+    if _skip_remaining_get():
         return None
 
     payload: dict[str, Any] = {
@@ -125,7 +136,7 @@ def _call_ollama(model: str, prompt: str) -> str | None:
             model,
             settings.ollama_timeout_sec,
         )
-        _skip_remaining_llm_calls = True
+        _skip_remaining_set(True)
         return None
     except requests.exceptions.HTTPError as e:
         code = e.response.status_code if e.response is not None else 0
@@ -144,7 +155,7 @@ def _generate_with_fallback(prompt: str) -> tuple[str | None, str | None]:
     Try primary model, then fallback. Uses exact tags from /api/generate when the short
     name (e.g. llama3) does not match what is installed (e.g. llama3.2:latest).
     """
-    if _skip_remaining_llm_calls:
+    if _skip_remaining_get():
         return None, None
 
     installed = _installed_model_names()

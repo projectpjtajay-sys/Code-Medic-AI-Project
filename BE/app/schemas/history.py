@@ -29,4 +29,6 @@ class HistoryEntry(BaseModel):
 
 class HistoryListResponse(BaseModel):
     entries: list[HistoryEntry]
-    total: int
+    total: int = Field(..., description="Count matching current filters")
+    limit: int = 100
+    offset: int = 0

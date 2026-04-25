@@ -1,7 +1,7 @@
 """
-Append-only analysis history backed by a JSON file under BE/data/.
+Analysis history in SQLite (BE/data/codemedic.sqlite3).
 
-Thread-safe for single-process uvicorn; good enough for demos and local dev.
+Migrates legacy analysis_history.json on first empty DB. Thread-safe for demo uvicorn.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -21,17 +22,125 @@ logger = logging.getLogger(__name__)
 
 _MAX_ENTRIES = 200
 _LOCK = threading.Lock()
+_DB_NAME = "codemedic.sqlite3"
 
 
 def _data_dir() -> Path:
-    # BE/app/services/history_store.py -> parents[2] == BE/
     return Path(__file__).resolve().parents[2] / "data"
 
 
-def _history_path() -> Path:
-    p = _data_dir() / "analysis_history.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    return p
+def _db_path() -> Path:
+    d = _data_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    return d / _DB_NAME
+
+
+def _legacy_json_path() -> Path:
+    return _data_dir() / "analysis_history.json"
+
+
+def _init_db(con: sqlite3.Connection) -> None:
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS history (
+            id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            language TEXT,
+            bug_count INTEGER NOT NULL DEFAULT 0,
+            critical_count INTEGER NOT NULL DEFAULT 0,
+            warning_count INTEGER NOT NULL DEFAULT 0,
+            info_count INTEGER NOT NULL DEFAULT 0,
+            llm_used INTEGER NOT NULL DEFAULT 0,
+            ollama_available INTEGER NOT NULL DEFAULT 0,
+            ollama_model TEXT,
+            code_preview TEXT,
+            repo_owner TEXT,
+            repo_name TEXT,
+            file_count INTEGER,
+            issue_summaries TEXT NOT NULL DEFAULT '[]'
+        )
+        """
+    )
+    con.execute("CREATE INDEX IF NOT EXISTS idx_history_created ON history(created_at)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_history_kind ON history(kind)")
+
+
+def _migrate_json(con: sqlite3.Connection) -> None:
+    n = con.execute("SELECT COUNT(*) FROM history").fetchone()[0]
+    if n > 0:
+        return
+    p = _legacy_json_path()
+    if not p.is_file():
+        return
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return
+        for row in data:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            summaries = json.dumps(row.get("issue_summaries") or [])
+            con.execute(
+                """INSERT OR IGNORE INTO history VALUES (
+                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+                )""",
+                (
+                    str(row["id"]),
+                    str(row.get("created_at") or ""),
+                    str(row.get("kind") or "code"),
+                    str(row.get("title") or ""),
+                    row.get("language"),
+                    int(row.get("bug_count") or 0),
+                    int(row.get("critical_count") or 0),
+                    int(row.get("warning_count") or 0),
+                    int(row.get("info_count") or 0),
+                    1 if row.get("llm_used") else 0,
+                    1 if row.get("ollama_available") else 0,
+                    row.get("ollama_model"),
+                    row.get("code_preview"),
+                    row.get("repo_owner"),
+                    row.get("repo_name"),
+                    row.get("file_count"),
+                    summaries,
+                ),
+            )
+        con.commit()
+        logger.info("Migrated history from %s", p.name)
+    except Exception as e:
+        logger.warning("History JSON migration failed: %s", e)
+
+
+def _row_to_entry(r: sqlite3.Row) -> HistoryEntry:
+    d = dict(r)
+    d["llm_used"] = bool(d["llm_used"])
+    d["ollama_available"] = bool(d["ollama_available"])
+    try:
+        d["issue_summaries"] = json.loads(d.get("issue_summaries") or "[]")
+    except json.JSONDecodeError:
+        d["issue_summaries"] = []
+    return HistoryEntry.model_validate(d)
+
+
+def _with_conn():
+    con = sqlite3.connect(str(_db_path()), check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    _init_db(con)
+    _migrate_json(con)
+    return con
+
+
+def _trim_overflow(con: sqlite3.Connection) -> None:
+    ids = con.execute(
+        "SELECT id FROM history ORDER BY created_at DESC LIMIT ?",
+        (_MAX_ENTRIES,),
+    ).fetchall()
+    keep = {row[0] for row in ids}
+    if not keep:
+        return
+    placeholders = ",".join("?" * len(keep))
+    con.execute(f"DELETE FROM history WHERE id NOT IN ({placeholders})", tuple(keep))
 
 
 def _count_severities(bugs: list[BugReport]) -> tuple[int, int, int]:
@@ -68,39 +177,62 @@ def _summaries(bugs: list[BugReport], n: int = 5) -> list[str]:
     return out
 
 
-def _load_raw() -> list[dict]:
-    path = _history_path()
-    if not path.is_file():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return [x for x in data if isinstance(x, dict)]
-    except Exception as e:
-        logger.warning("Could not read history file %s: %s", path, e)
-    return []
-
-
-def _save_raw(rows: list[dict]) -> None:
-    path = _history_path()
-    path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
-
-
-def list_entries(*, limit: int = 100) -> list[HistoryEntry]:
+def list_entries(
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    kind: str | None = None,
+    q: str | None = None,
+) -> list[HistoryEntry]:
+    wheres = ["1=1"]
+    params: list = []
+    if kind and kind.strip():
+        wheres.append("kind = ?")
+        params.append(kind.strip())
+    if q and q.strip():
+        qq = f"%{q.strip()}%"
+        wheres.append(
+            "(title LIKE ? OR IFNULL(code_preview,'') LIKE ? OR IFNULL(repo_owner,'') LIKE ? OR IFNULL(repo_name,'') LIKE ? OR id LIKE ?)"
+        )
+        params.extend([qq, qq, qq, qq, qq])
+    where_sql = " AND ".join(wheres)
+    sql = f"SELECT * FROM history WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
     with _LOCK:
-        raw = _load_raw()
-    out: list[HistoryEntry] = []
-    for row in reversed(raw[-limit:]):
+        con = _with_conn()
         try:
-            out.append(HistoryEntry.model_validate(row))
+            rows = con.execute(sql, params).fetchall()
+        finally:
+            con.close()
+    out: list[HistoryEntry] = []
+    for row in rows:
+        try:
+            out.append(_row_to_entry(row))
         except Exception:
             continue
     return out
 
 
-def count_entries() -> int:
+def count_entries(*, kind: str | None = None, q: str | None = None) -> int:
+    wheres = ["1=1"]
+    params: list = []
+    if kind and kind.strip():
+        wheres.append("kind = ?")
+        params.append(kind.strip())
+    if q and q.strip():
+        qq = f"%{q.strip()}%"
+        wheres.append(
+            "(title LIKE ? OR IFNULL(code_preview,'') LIKE ? OR IFNULL(repo_owner,'') LIKE ? OR IFNULL(repo_name,'') LIKE ? OR id LIKE ?)"
+        )
+        params.extend([qq, qq, qq, qq, qq])
+    where_sql = " AND ".join(wheres)
     with _LOCK:
-        return len(_load_raw())
+        con = _with_conn()
+        try:
+            row = con.execute(f"SELECT COUNT(*) FROM history WHERE {where_sql}", params).fetchone()
+        finally:
+            con.close()
+    return int(row[0]) if row else 0
 
 
 def append_code_analysis(code: str, resp: AnalyzeCodeResponse) -> HistoryEntry | None:
@@ -121,7 +253,7 @@ def append_code_analysis(code: str, resp: AnalyzeCodeResponse) -> HistoryEntry |
         code_preview=_preview(code),
         issue_summaries=_summaries(resp.bugs),
     )
-    _append_dict(entry.model_dump(mode="json"))
+    _insert_entry(entry)
     return entry
 
 
@@ -154,39 +286,70 @@ def append_github_analysis(resp: AnalyzeGitHubResponse) -> HistoryEntry | None:
         file_count=len(resp.files),
         issue_summaries=_summaries(all_bugs),
     )
-    _append_dict(entry.model_dump(mode="json"))
+    _insert_entry(entry)
     return entry
 
 
-def _append_dict(row: dict) -> None:
-    try:
-        with _LOCK:
-            rows = _load_raw()
-            rows.append(row)
-            if len(rows) > _MAX_ENTRIES:
-                rows = rows[-_MAX_ENTRIES:]
-            _save_raw(rows)
-    except Exception as e:
-        logger.warning("Failed to append history entry: %s", e)
+def _insert_entry(entry: HistoryEntry) -> None:
+    d = entry.model_dump(mode="json")
+    summaries = json.dumps(d.get("issue_summaries") or [])
+    with _LOCK:
+        con = _with_conn()
+        try:
+            con.execute(
+                """INSERT INTO history VALUES (
+                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+                )""",
+                (
+                    d["id"],
+                    d["created_at"],
+                    d["kind"],
+                    d["title"],
+                    d.get("language"),
+                    int(d["bug_count"]),
+                    int(d["critical_count"]),
+                    int(d["warning_count"]),
+                    int(d["info_count"]),
+                    1 if d["llm_used"] else 0,
+                    1 if d["ollama_available"] else 0,
+                    d.get("ollama_model"),
+                    d.get("code_preview"),
+                    d.get("repo_owner"),
+                    d.get("repo_name"),
+                    d.get("file_count"),
+                    summaries,
+                ),
+            )
+            _trim_overflow(con)
+            con.commit()
+        except Exception as e:
+            logger.warning("Failed to insert history: %s", e)
+        finally:
+            con.close()
 
 
 def delete_entry(entry_id: str) -> bool:
     with _LOCK:
-        rows = _load_raw()
-        new_rows = [r for r in rows if str(r.get("id")) != entry_id]
-        if len(new_rows) == len(rows):
-            return False
-        _save_raw(new_rows)
-        return True
+        con = _with_conn()
+        try:
+            cur = con.execute("DELETE FROM history WHERE id = ?", (entry_id,))
+            con.commit()
+            return cur.rowcount > 0
+        finally:
+            con.close()
 
 
 def clear_all() -> int:
     with _LOCK:
-        rows = _load_raw()
-        n = len(rows)
-        _save_raw([])
-        return n
+        con = _with_conn()
+        try:
+            n = con.execute("SELECT COUNT(*) FROM history").fetchone()[0]
+            con.execute("DELETE FROM history")
+            con.commit()
+            return int(n)
+        finally:
+            con.close()
 
 
 def storage_filename() -> str:
-    return "data/analysis_history.json"
+    return f"data/{_DB_NAME}"

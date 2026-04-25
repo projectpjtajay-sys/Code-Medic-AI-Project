@@ -54,6 +54,55 @@
   }
 }
 
+.card-span-2 {
+  grid-column: 1 / -1;
+}
+
+.diff-pr-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+@media (max-width: 900px) {
+  .diff-pr-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.code-ta {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  resize: vertical;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: #475569;
+  margin: 0.35rem 0 0.65rem;
+  cursor: pointer;
+}
+
+.diff-meta {
+  margin: 0.75rem 0 0;
+}
+
+.gh-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
 .card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -97,8 +146,13 @@
   min-width: 0;
 }
 
+/* Fixed viewport: gutter + textarea share one height; scroll inside (no giant card). */
 .lined-editor {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  height: min(42vh, 340px);
+  min-height: 200px;
+  max-height: min(42vh, 340px);
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   overflow: hidden;
@@ -106,26 +160,30 @@
 }
 
 .gutter {
-  flex-shrink: 0;
+  min-width: 2.75rem;
+  min-height: 0;
   padding: 0.65rem 0 0.65rem 0.65rem;
   background: #f1f5f9;
   border-right: 1px solid #e2e8f0;
   user-select: none;
   text-align: right;
-  min-width: 2.25rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
 }
 
 .gutter-line {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
   color: #94a3b8;
-  height: 1.5em;
+  height: calc(0.8125rem * 1.5);
+  box-sizing: border-box;
 }
 
 .code-editor {
-  flex: 1;
-  min-height: 260px;
+  min-height: 0;
+  height: 100%;
   margin: 0;
   border: none;
   border-radius: 0;
@@ -133,9 +191,12 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.8125rem;
   line-height: 1.5;
-  resize: vertical;
+  resize: none;
+  overflow-y: auto;
+  overflow-x: auto;
   background: #fafafa;
   color: #0f172a;
+  box-sizing: border-box;
 }
 
 .code-editor:focus {
@@ -482,18 +543,21 @@
 .diff-split {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
   gap: 0;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   overflow: hidden;
-  min-height: 200px;
-  max-height: 340px;
+  min-height: 240px;
+  height: min(62vh, 560px);
+  max-height: min(62vh, 560px);
 }
 
 @media (max-width: 700px) {
   .diff-split {
     grid-template-columns: 1fr;
-    max-height: none;
+    height: min(50vh, 420px);
+    max-height: min(50vh, 420px);
   }
 }
 
@@ -501,6 +565,8 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: #fafafa;
 }
 
@@ -519,7 +585,9 @@
 
 .diff-lines {
   flex: 1;
-  overflow: auto;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.75rem;
   line-height: 1.5;

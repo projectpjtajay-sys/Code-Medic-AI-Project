@@ -2,10 +2,27 @@
   <header class="page-head">
     <h1>Analysis History</h1>
     <p class="sub">
-      Server-side log of code and repository analyses (stored under <code>BE/data/</code>). New runs are added
-      automatically when analysis succeeds.
+      Stored in <code>BE/data/codemedic.sqlite3</code> (SQLite). Legacy JSON is migrated on first start. New runs are
+      added when analysis succeeds.
     </p>
   </header>
+
+  <div class="filters card">
+    <input
+      class="filter-input"
+      type="search"
+      [(ngModel)]="searchQ"
+      (keyup.enter)="applyFilters()"
+      placeholder="Search title, repo, preview…"
+      aria-label="Search history"
+    />
+    <select class="filter-select" [(ngModel)]="filterKind">
+      <option value="">All kinds</option>
+      <option value="code">code</option>
+      <option value="github">github</option>
+    </select>
+    <button type="button" class="btn ghost" (click)="applyFilters()" [disabled]="loading">Apply</button>
+  </div>
 
   <div class="toolbar">
     <button type="button" class="btn ghost" (click)="load()" [disabled]="loading">
@@ -14,15 +31,28 @@
       }
       Refresh
     </button>
+    <button type="button" class="btn ghost" (click)="prevPage()" [disabled]="loading || offset === 0">Previous</button>
+    <button
+      type="button"
+      class="btn ghost"
+      (click)="nextPage()"
+      [disabled]="loading || offset + limit >= total"
+    >
+      Next
+    </button>
     <button type="button" class="btn danger" (click)="clearAll()" [disabled]="!total || clearing || loading">
       Clear all
     </button>
-    <span class="meta">{{ total }} total entries</span>
+    <span class="meta">{{ pageLabel }}</span>
   </div>
 
   @if (!loading && entries.length === 0) {
     <div class="card empty-card">
-      <p>No history yet. Run <strong>Analyze</strong> or <strong>Analyze repository</strong> on the Dashboard.</p>
+      @if (total === 0 && !searchQ && !filterKind) {
+        <p>No history yet. Run <strong>Analyze</strong> or <strong>Analyze repository</strong> on the Dashboard.</p>
+      } @else {
+        <p>No entries match your filters.</p>
+      }
     </div>
   }
 

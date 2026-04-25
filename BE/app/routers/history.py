@@ -15,10 +15,17 @@ router = APIRouter(prefix="/history", tags=["history"])
 
 
 @router.get("", response_model=HistoryListResponse)
-def list_history(limit: int = Query(100, ge=1, le=200)) -> HistoryListResponse:
-    entries = history_store.list_entries(limit=limit)
-    total = history_store.count_entries()
-    return HistoryListResponse(entries=entries, total=total)
+def list_history(
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=10_000),
+    kind: str | None = Query(None, description="code | github"),
+    q: str | None = Query(None, description="Search title, repo, preview, id"),
+) -> HistoryListResponse:
+    if kind is not None and kind not in ("code", "github"):
+        kind = None
+    entries = history_store.list_entries(limit=limit, offset=offset, kind=kind, q=q)
+    total = history_store.count_entries(kind=kind, q=q)
+    return HistoryListResponse(entries=entries, total=total, limit=limit, offset=offset)
 
 
 @router.delete("/{entry_id}")

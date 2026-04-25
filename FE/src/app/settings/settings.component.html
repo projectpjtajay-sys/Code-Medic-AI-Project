@@ -26,6 +26,18 @@
           <dd>{{ server.ollama_fallback_model }}</dd>
           <dt>LLM request timeout (sec)</dt>
           <dd>{{ server.ollama_timeout_sec }}</dd>
+          <dt>Use LLM (Ollama)</dt>
+          <dd>{{ server.use_llm ? 'Yes' : 'No (rules-only)' }}</dd>
+          <dt>LLM max code lines (0 = no limit)</dt>
+          <dd>{{ server.llm_max_code_lines }}</dd>
+          <dt>LLM max code chars (0 = no limit)</dt>
+          <dd>{{ server.llm_max_code_chars }}</dd>
+          <dt>Skip LLM when rules find bugs</dt>
+          <dd>{{ server.skip_llm_when_rules_find_bugs ? 'Yes (faster)' : 'No' }}</dd>
+          <dt>LLM supplement when rules are clean</dt>
+          <dd>{{ server.llm_supplement_if_rules_clean ? 'Yes (slower, deeper scan)' : 'No (faster)' }}</dd>
+          <dt>GitHub analysis workers</dt>
+          <dd>{{ server.github_analysis_workers }}</dd>
           <dt>GitHub max files / repo</dt>
           <dd>{{ server.github_max_files }}</dd>
           <dt>GitHub HTTP timeout (sec)</dt>
@@ -42,6 +54,12 @@
           <option value="auto">Auto-detect</option>
           <option value="python">Python</option>
           <option value="javascript">JavaScript</option>
+          <option value="java">Java</option>
+          <option value="c">C</option>
+          <option value="cpp">C++</option>
+          <option value="html">HTML</option>
+          <option value="react">React (TS/JS)</option>
+          <option value="angular">Angular</option>
         </select>
       </label>
       <label class="check">

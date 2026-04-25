@@ -1,5 +1,5 @@
 """
-GitHub API: fetch repository tree and file contents for .py / .js files.
+GitHub API: fetch repository tree and file contents for supported text sources.
 
 Public repos work without a token; unauthenticated rate limit is low — we cap
 file count in settings for stable demos.
@@ -7,6 +7,7 @@ file count in settings for stable demos.
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 from typing import Any
 from urllib.parse import urlparse
@@ -18,6 +19,31 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 GITHUB_API = "https://api.github.com"
+
+_ANALYZABLE_SUFFIXES = (
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".java",
+    ".c",
+    ".cpp",
+    ".cc",
+    ".cxx",
+    ".h",
+    ".hpp",
+    ".hh",
+    ".html",
+    ".htm",
+    ".tsx",
+    ".jsx",
+    ".ts",
+)
+
+
+def _is_analyzable_path(path: str) -> bool:
+    p = path.lower()
+    return any(p.endswith(s) for s in _ANALYZABLE_SUFFIXES)
 
 
 def parse_github_repo(url: str) -> tuple[str, str]:
@@ -46,9 +72,19 @@ def _get_json(url: str, headers: dict[str, str] | None = None) -> Any:
     return r.json()
 
 
-def fetch_repo_files(owner: str, repo: str, branch: str | None = None) -> list[dict[str, str]]:
+def fetch_repo_files(
+    owner: str,
+    repo: str,
+    branch: str | None = None,
+    *,
+    path_prefix: str | None = None,
+    include_globs: list[str] | None = None,
+) -> list[dict[str, str]]:
     """
-    Return list of {path, content} for text .py/.js files (truncated list for demo).
+    Return list of {path, content} for supported extensions (truncated list for demo).
+
+    ``path_prefix`` — only paths starting with this string (normalized with trailing slash).
+    ``include_globs`` — if set, path must match at least one fnmatch pattern (e.g. ``src/**/*.py``).
     """
     ref = branch
     if not ref:
@@ -65,13 +101,23 @@ def fetch_repo_files(owner: str, repo: str, branch: str | None = None) -> list[d
     if not tree_data.get("tree"):
         return []
 
+    prefix_norm = path_prefix.strip().replace("\\", "/") if path_prefix else None
+    if prefix_norm and not prefix_norm.endswith("/"):
+        prefix_norm = prefix_norm + "/"
+
+    globs = [g.strip() for g in (include_globs or []) if g and g.strip()]
+
     paths: list[str] = []
     for item in tree_data["tree"]:
         if item.get("type") != "blob":
             continue
         p = item.get("path") or ""
-        if p.endswith(".py") or p.endswith(".js") or p.endswith(".mjs") or p.endswith(".cjs"):
+        if _is_analyzable_path(p):
             if any(skip in p for skip in ("/node_modules/", "/dist/", "/build/", "/vendor/")):
+                continue
+            if prefix_norm and not p.startswith(prefix_norm):
+                continue
+            if globs and not any(fnmatch.fnmatch(p, pat) for pat in globs):
                 continue
             paths.append(p)
 

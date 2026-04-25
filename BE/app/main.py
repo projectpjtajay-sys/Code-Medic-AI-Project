@@ -19,7 +19,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.routers.analyze import router as analyze_router
+from app.routers.export_route import router as export_router
 from app.routers.history import router as history_router
+from app.routers.jobs import router as jobs_router
 from app.routers.settings_route import router as settings_router
 from app.routers.system import router as system_router
 
@@ -51,6 +53,8 @@ app.include_router(analyze_router)
 app.include_router(history_router)
 app.include_router(system_router)
 app.include_router(settings_router)
+app.include_router(jobs_router)
+app.include_router(export_router)
 
 
 @app.get("/health")

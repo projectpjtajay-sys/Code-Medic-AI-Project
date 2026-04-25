@@ -4,3 +4,4 @@ __pycache__/
 .env
 data/analysis_history.json
 data/user_preferences.json
+data/codemedic.sqlite3

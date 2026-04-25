@@ -1,10 +1,13 @@
 /** Mirrors FastAPI analysis schemas. */
 
+export type SeverityFloor = 'low' | 'medium' | 'high' | 'critical';
+
 export interface BugReport {
   line: number | null;
   description: string;
   category: string;
   severity: string;
+  rule_id?: string | null;
 }
 
 export interface CodeStructure {
@@ -47,6 +50,32 @@ export interface AnalyzeGitHubResponse {
   ollama_available?: boolean;
 }
 
+export interface AnalyzeDiffResponse {
+  structure: CodeStructure;
+  bugs: BugReport[];
+  bugs_before_diff_filter: number;
+  changed_lines_in_head: number;
+  original_code: string;
+  fixed_code: string;
+  explanation: string;
+  llm_used: boolean;
+  ollama_model?: string | null;
+  ollama_available?: boolean;
+}
+
+export interface GitHubAsyncJobResponse {
+  job_id: string;
+  status: 'queued';
+  poll_url: string;
+}
+
+export interface JobStatusResponse {
+  job_id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  error: string | null;
+  result: AnalyzeGitHubResponse | null;
+}
+
 export interface HistoryEntryDto {
   id: string;
   created_at: string;
@@ -70,6 +99,8 @@ export interface HistoryEntryDto {
 export interface HistoryListResponse {
   entries: HistoryEntryDto[];
   total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface ServerPublicConfig {
@@ -77,12 +108,29 @@ export interface ServerPublicConfig {
   ollama_model: string;
   ollama_fallback_model: string;
   ollama_timeout_sec: number;
+  use_llm: boolean;
+  llm_max_code_lines: number;
+  llm_max_code_chars: number;
+  skip_llm_when_rules_find_bugs: boolean;
+  llm_supplement_if_rules_clean: boolean;
+  github_analysis_workers: number;
   github_max_files: number;
   github_request_timeout_sec: number;
 }
 
+export type LanguageHintOption =
+  | 'auto'
+  | 'python'
+  | 'javascript'
+  | 'java'
+  | 'c'
+  | 'cpp'
+  | 'html'
+  | 'react'
+  | 'angular';
+
 export interface UserPreferencesDto {
-  default_language_hint: 'auto' | 'python' | 'javascript';
+  default_language_hint: LanguageHintOption;
   show_toast_on_analysis_complete: boolean;
   default_repo_url: string;
 }

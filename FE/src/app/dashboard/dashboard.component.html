@@ -19,7 +19,12 @@
           <div class="editor-wrap">
             <span class="label">Raw Code Input</span>
             <div class="lined-editor">
-              <div class="gutter" aria-hidden="true">
+              <div
+                class="gutter"
+                aria-hidden="true"
+                #inputGutterEl
+                (scroll)="onInputEditorScroll('gutter')"
+              >
                 @for (ln of inputLineNumbers(); track ln) {
                   <div class="gutter-line">{{ ln }}</div>
                 }
@@ -27,14 +32,43 @@
               <textarea
                 id="code"
                 class="code-editor"
-                rows="14"
+                #codeTextareaEl
+                rows="1"
                 [(ngModel)]="codeInput"
                 spellcheck="false"
                 placeholder="Paste code here..."
+                (scroll)="onInputEditorScroll('textarea')"
               ></textarea>
             </div>
           </div>
           <div class="control-column">
+            <label class="label" for="lang">Source Selection</label>
+            <select id="lang" class="control" [(ngModel)]="languageHint">
+              <option value="auto">Auto-detect</option>
+              <option value="python">Python</option>
+              <option value="javascript">JavaScript</option>
+              <option value="java">Java</option>
+              <option value="c">C</option>
+              <option value="cpp">C++</option>
+              <option value="html">HTML</option>
+              <option value="react">React (TS/JS)</option>
+              <option value="angular">Angular</option>
+            </select>
+            <p class="source-hint">{{ sourceHint }}</p>
+            <label class="label" for="minsev">Minimum severity (filter)</label>
+            <select id="minsev" class="control" [(ngModel)]="codeMinSeverity">
+              <option value="">All severities</option>
+              <option value="low">Low and above</option>
+              <option value="medium">Medium and above</option>
+              <option value="high">High and above</option>
+              <option value="critical">Critical only</option>
+            </select>
+            <button type="button" class="btn primary btn-analyze" (click)="analyzeCode()" [disabled]="loadingCode">
+              @if (loadingCode) {
+                <span class="spinner" aria-hidden="true"></span>
+              }
+              Analyze
+            </button>
             <label class="label" for="repo">Repository</label>
             <input
               id="repo"
@@ -43,25 +77,42 @@
               [(ngModel)]="repoUrl"
               placeholder="https://github.com/owner/repo"
             />
-            <button type="button" class="btn primary btn-analyze" (click)="analyzeCode()" [disabled]="loadingCode">
-              @if (loadingCode) {
-                <span class="spinner" aria-hidden="true"></span>
-              }
-              Analyze
-            </button>
+            <label class="label" for="gh-branch">Branch (optional)</label>
+            <input id="gh-branch" class="control" type="text" [(ngModel)]="githubBranch" placeholder="main" />
+            <label class="label" for="gh-prefix">Path prefix (optional)</label>
+            <input
+              id="gh-prefix"
+              class="control"
+              type="text"
+              [(ngModel)]="githubPathPrefix"
+              placeholder="src/requests/"
+            />
+            <label class="label" for="gh-globs">Include globs (optional, comma-separated)</label>
+            <input
+              id="gh-globs"
+              class="control"
+              type="text"
+              [(ngModel)]="githubGlobsStr"
+              placeholder="src/**/*.py"
+            />
+            <label class="label" for="gh-minsev">Repo min severity</label>
+            <select id="gh-minsev" class="control" [(ngModel)]="githubMinSeverity">
+              <option value="">All</option>
+              <option value="low">Low+</option>
+              <option value="medium">Medium+</option>
+              <option value="high">High+</option>
+              <option value="critical">Critical</option>
+            </select>
+            <label class="check-row">
+              <input type="checkbox" [(ngModel)]="githubAsync" />
+              Background job (poll — avoids long HTTP wait)
+            </label>
             <button type="button" class="btn ghost btn-repo" (click)="analyzeGithub()" [disabled]="loadingGithub">
               @if (loadingGithub) {
                 <span class="spinner-dark" aria-hidden="true"></span>
               }
               Analyze repository
             </button>
-            <label class="label" for="lang">Source Selection</label>
-            <select id="lang" class="control" [(ngModel)]="languageHint">
-              <option value="auto">Auto-detect</option>
-              <option value="python">Python</option>
-              <option value="javascript">JavaScript</option>
-            </select>
-            <p class="source-hint">{{ sourceHint }}</p>
           </div>
         </div>
       </section>
@@ -157,6 +208,7 @@
           <p class="empty-state">Suggested diff and LLM explanation appear here after analysis.</p>
         } @else {
           <div class="diff-toolbar">
+            <button type="button" class="btn ghost btn-sm" (click)="downloadSarifCode()">Download SARIF</button>
             <span class="diff-toolbar-spacer"></span>
             <button type="button" class="btn ghost btn-sm" (click)="copyFixedCode()">Copy</button>
             <button type="button" class="btn primary btn-sm" (click)="applyFix()">Apply Fix</button>
@@ -203,11 +255,93 @@
           </div>
         }
       </section>
+
+      <section class="card card-span-2" aria-labelledby="diff-title">
+        <h2 id="diff-title" class="card-title">Diff / PR-scoped analysis</h2>
+        <p class="source-hint" style="margin-top: 0">
+          Paste <strong>base</strong> (old) and <strong>head</strong> (new) code. Only issues on changed lines in head are
+          reported. Uses the same language hint and minimum severity as above.
+        </p>
+        <div class="diff-pr-grid">
+          <div>
+            <span class="label">Base (previous)</span>
+            <textarea class="control code-ta" rows="8" [(ngModel)]="diffBase" placeholder="Previous version…"></textarea>
+          </div>
+          <div>
+            <span class="label">Head (new)</span>
+            <textarea class="control code-ta" rows="8" [(ngModel)]="diffHead" placeholder="New version…"></textarea>
+          </div>
+        </div>
+        <button type="button" class="btn primary btn-analyze" (click)="analyzeDiff()" [disabled]="loadingDiff">
+          @if (loadingDiff) {
+            <span class="spinner" aria-hidden="true"></span>
+          }
+          Analyze diff
+        </button>
+        @if (diffResult) {
+          <p class="meta diff-meta">
+            Changed-line regions in head: ~{{ diffResult.changed_lines_in_head }} · Issues before line filter:
+            {{ diffResult.bugs_before_diff_filter }} · Shown: {{ diffResult.bugs.length }}
+          </p>
+          @if (diffResult.bugs.length === 0) {
+            <p class="empty-state">No issues on changed lines.</p>
+          } @else {
+            <ul class="issue-list" style="margin-top: 0.75rem">
+              @for (b of diffResult.bugs; track $index) {
+                <li [class]="'issue-item ' + severityTone(b.severity)">
+                  {{ formatIssueLine(b) }}
+                </li>
+              }
+            </ul>
+          }
+          <div class="diff-split" style="margin-top: 1rem">
+            <div class="diff-pane">
+              <div class="diff-pane-title">Head — original</div>
+              <div class="diff-lines">
+                @for (row of diffLinesWithChangeFlag('original'); track row.n) {
+                  <div class="diff-row" [class.changed]="row.changed">
+                    <span class="diff-ln">{{ row.n }}</span>
+                    <pre class="diff-code">{{ row.text || ' ' }}</pre>
+                  </div>
+                }
+              </div>
+            </div>
+            <div class="diff-pane">
+              <div class="diff-pane-title">Suggested fix</div>
+              <div class="diff-lines">
+                @for (row of diffLinesWithChangeFlag('fixed'); track row.n) {
+                  <div class="diff-row" [class.changed-fix]="row.changed">
+                    <span class="diff-ln">{{ row.n }}</span>
+                    <pre class="diff-code">{{ row.text || ' ' }}</pre>
+                  </div>
+                }
+              </div>
+            </div>
+          </div>
+          <div class="explain-box">
+            <div class="explain-label">Explanation</div>
+            <div class="explain-body">
+              @if (diffExplanationSegments.length > 1) {
+                <ul class="explain-bullets">
+                  @for (line of diffExplanationSegments; track $index) {
+                    <li>{{ line }}</li>
+                  }
+                </ul>
+              } @else {
+                <div class="explain-plain">{{ diffResult.explanation }}</div>
+              }
+            </div>
+          </div>
+        }
+      </section>
     </div>
 
     @if (githubResult?.files?.length) {
       <section class="card github-section" aria-label="Repository analysis results">
-        <h2 class="card-title">Repository analysis</h2>
+        <div class="gh-toolbar">
+          <h2 class="card-title" style="margin: 0">Repository analysis</h2>
+          <button type="button" class="btn ghost btn-sm" (click)="downloadSarifGithub()">Download SARIF</button>
+        </div>
         <p class="meta">
           {{ githubResult!.owner }}/{{ githubResult!.repo }} · {{ githubResult!.files.length }} files · Ollama:
           {{ githubResult!.ollama_available ? 'ready' : 'unavailable' }}

@@ -5,7 +5,7 @@ import { FormsModule } from '@angular/forms';
 import { forkJoin, of } from 'rxjs';
 import { catchError, finalize } from 'rxjs/operators';
 
-import type { ServerPublicConfig, UserPreferencesDto } from '../models/analysis.models';
+import type { LanguageHintOption, ServerPublicConfig, UserPreferencesDto } from '../models/analysis.models';
 import { PreferencesService } from '../services/preferences.service';
 import { ToastService } from '../services/toast.service';
 
@@ -21,7 +21,7 @@ export class SettingsComponent implements OnInit {
   server: ServerPublicConfig | null = null;
   serverError: string | null = null;
 
-  defaultLanguageHint: 'auto' | 'python' | 'javascript' = 'auto';
+  defaultLanguageHint: LanguageHintOption = 'auto';
   showToastOnComplete = true;
   defaultRepoUrl = '';
 

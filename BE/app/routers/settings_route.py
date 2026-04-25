@@ -19,6 +19,12 @@ def get_server_config() -> ServerPublicConfig:
         ollama_model=settings.ollama_model,
         ollama_fallback_model=settings.ollama_fallback_model,
         ollama_timeout_sec=settings.ollama_timeout_sec,
+        use_llm=settings.use_llm,
+        llm_max_code_lines=settings.llm_max_code_lines,
+        llm_max_code_chars=settings.llm_max_code_chars,
+        skip_llm_when_rules_find_bugs=settings.skip_llm_when_rules_find_bugs,
+        llm_supplement_if_rules_clean=settings.llm_supplement_if_rules_clean,
+        github_analysis_workers=settings.github_analysis_workers,
         github_max_files=settings.github_max_files,
         github_request_timeout_sec=settings.github_request_timeout_sec,
     )
